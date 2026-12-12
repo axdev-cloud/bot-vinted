@@ -2,9 +2,10 @@ name: Bot Vinted
 
 on:
   schedule:
-    # Toutes les 30 minutes : de quoi rester dans le quota gratuit de GitHub
-    # pour un dépôt privé. GitHub peut parfois démarrer avec quelques minutes de retard.
-    - cron: "*/30 * * * *"
+    # Toutes les 5 minutes (minimum autorisé par GitHub). Gratuit car le dépôt est
+    # public ; s'il redevient privé, repasser à "*/30 * * * *" pour rester dans le
+    # quota gratuit. GitHub peut parfois démarrer avec quelques minutes de retard.
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       test:

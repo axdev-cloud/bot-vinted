@@ -5,7 +5,7 @@ critères (marque, taille, prix, état, couleur, mots-clés…) est publiée.
 
 ## 📱 Utilisation depuis ton téléphone (sans ordinateur)
 
-Le bot tourne tout seul sur les serveurs de GitHub (toutes les 30 min) et
+Le bot tourne tout seul sur les serveurs de GitHub (toutes les 5 min) et
 t'envoie les nouvelles annonces sur **Telegram**. Tout se fait depuis le
 navigateur de ton téléphone.
 
@@ -30,10 +30,10 @@ Au premier passage, le bot mémorise les annonces déjà en ligne. Tu reçois
 ensuite les nouvelles. Si une exécution échoue (par exemple si Vinted bloque
 les serveurs de GitHub), GitHub t'envoie un e-mail.
 
-> Fréquence : sur un dépôt privé, GitHub offre environ 2000 minutes gratuites
-> par mois, d'où les 30 min. Pour vérifier plus souvent, modifie la ligne
-> `cron` dans `.github/workflows/vinted-bot.yml` : `*/15 * * * *` pour
-> 15 min. Cela peut dépasser le quota gratuit, sauf si le dépôt est public.
+> Fréquence : toutes les 5 minutes, le minimum autorisé par GitHub. C'est
+> gratuit tant que le dépôt est public. S'il redevient privé, remets
+> `*/30 * * * *` dans `.github/workflows/vinted-bot.yml` pour rester dans le
+> quota gratuit (environ 2000 minutes par mois).
 
 ## Installation sur ordinateur
 
