@@ -619,7 +619,13 @@ MAX_SEND_ALL = 50
 
 def _send_all(search: Search, items: list[Item], store: SeenStore, notifier: Notifier) -> int:
     """Envoie toutes les annonces actuellement en ligne qui correspondent aux critères."""
-    matching = [i for i in items if matches(i, search)[0]]
+    matching = []
+    for i in items:
+        ok, reason = matches(i, search)
+        if ok:
+            matching.append(i)
+        else:
+            log.info("  ✗ écartée (%s) : %s — %s", reason, i.title, i.url)
     log.info(
         "[%s] %d annonce(s) renvoyée(s) par Vinted, %d correspondent à tes critères.",
         search.name,
