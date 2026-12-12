@@ -54,7 +54,11 @@ def normalize(text: str | None) -> str:
     if not text:
         return ""
     text = unicodedata.normalize("NFKD", str(text))
-    return "".join(c for c in text if not unicodedata.combining(c)).lower().strip()
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower().strip()
+    # « Arc’teryx », « Arc'teryx » et « Arcteryx » doivent être considérés identiques.
+    for apostrophe in ("'", "’", "‘", "`", "´"):
+        text = text.replace(apostrophe, "")
+    return text
 
 
 def as_list(value: Any) -> list:

@@ -7,18 +7,15 @@ domain: www.vinted.fr
 notify_existing_on_start: false
 
 searches:
-  - name: "Ma veste"
+  - name: "Arc'teryx Cerium M"
+    search_text: "arc'teryx cerium"
+    price_max: 315                     # prix de l'annonce repérée : alerte si c'est moins cher ou égal
+    brands: ["Arc'teryx"]
+    sizes: ["M"]
+    must_include: ["cerium"]           # écarte les autres modèles (Atom, Beta, Thorium...)
+    conditions: [neuf_avec_etiquette]  # ajoute neuf_sans_etiquette, tres_bon_etat pour élargir
+    exclude: ["femme", "women", "enfant", "kids", "fake", "replica"]
 
-    # Le plus simple : fais ta recherche dans l'appli ou sur vinted.fr avec tes
-    # filtres, appuie sur « Partager », copie le lien et colle-le ici à la place
-    # de la ligne d'exemple (garde les guillemets).
-    # vinted_url: "https://www.vinted.fr/catalog?search_text=veste"
-
-    # Ou bien décris la veste ici :
-    search_text: "veste"
-    price_max: 50
-    brands: []          # ex. ["Levi's", "Carhartt"]
-    sizes: []           # ex. ["M", "38"]
-    colors: []          # ex. ["noir"]
-    conditions: []      # ex. [neuf_avec_etiquette, tres_bon_etat]
-    exclude: []         # ex. ["enfant", "tache"]
+    # Pour ne garder que le noir : dans l'appli Vinted, fais la recherche avec le
+    # filtre couleur « Noir », appuie sur Partager et colle le lien ici :
+    # vinted_url: "https://www.vinted.fr/catalog?..."

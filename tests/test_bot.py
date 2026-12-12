@@ -135,3 +135,21 @@ def test_run_search_only_notifies_new(tmp_path):
     assert n.sent == [3]
     store.save()
     assert vb.SeenStore(tmp_path / "seen.json").seen("t", 4)
+
+
+def test_arcteryx_cerium():
+    s = vb.Search.from_dict(dict(
+        name="cerium", search_text="arc'teryx cerium", price_max=315,
+        brands=["Arc'teryx"], sizes=["M"], must_include=["cerium"],
+        conditions=["neuf_avec_etiquette"], exclude=["femme", "women"],
+    ))
+    good = make_item(title="Arc’teryx cérium M", brand_title="Arc'teryx", size_title="M",
+                     status="Neuf avec étiquette",
+                     price={"amount": "315.0", "currency_code": "EUR"})
+    assert vb.matches(good, s) == (True, "")
+    assert not vb.matches(make_item(title="Arc'teryx Atom M", brand_title="Arc'teryx",
+                                    size_title="M", status="Neuf avec étiquette",
+                                    price="200"), s)[0]
+    assert not vb.matches(make_item(title="Arc'teryx Cerium Women's", brand_title="Arc'teryx",
+                                    size_title="M", status="Neuf avec étiquette",
+                                    price="200"), s)[0]
