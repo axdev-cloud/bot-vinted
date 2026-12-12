@@ -5,7 +5,7 @@ on:
     # Toutes les 5 minutes (minimum autorisé par GitHub). Gratuit car le dépôt est
     # public ; s'il redevient privé, repasser à "*/30 * * * *" pour rester dans le
     # quota gratuit. GitHub peut parfois démarrer avec quelques minutes de retard.
-    - cron: "*/5 * * * *"
+    - cron: "1-59/5 * * * *"
     # Récapitulatif quotidien sur Telegram, vers 20 h (heure de Paris en hiver).
     - cron: "7 19 * * *"
   workflow_dispatch:
