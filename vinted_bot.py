@@ -32,6 +32,12 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+LOCALES = {
+    "fr": "fr-FR", "be": "fr-BE", "lu": "fr-LU", "es": "es-ES", "it": "it-IT",
+    "de": "de-DE", "at": "de-AT", "nl": "nl-NL", "pt": "pt-PT", "pl": "pl-PL",
+    "uk": "en-GB", "com": "en-US", "ie": "en-IE",
+}
+
 # Identifiants Vinted des états d'un article.
 CONDITIONS = {
     "neuf_avec_etiquette": 6,
@@ -41,9 +47,20 @@ CONDITIONS = {
     "satisfaisant": 4,
 }
 
-# Paramètres de l'URL du site -> paramètres de l'API.
-URL_PARAM_RENAMES = {"catalog": "catalog_ids"}
+# Depuis septembre 2026, l'API (svc-catalogue) attend les filtres sous la forme
+# attribute_ids[...] ; les anciens noms (brand_ids...) sont ignorés sans erreur.
+URL_PARAM_RENAMES = {
+    "catalog": "attribute_ids[catalog]",
+    "catalog_ids": "attribute_ids[catalog]",
+    "brand_ids": "attribute_ids[brand]",
+    "size_ids": "attribute_ids[size]",
+    "status_ids": "attribute_ids[status]",
+    "color_ids": "attribute_ids[colour]",
+    "colour_ids": "attribute_ids[colour]",
+    "material_ids": "attribute_ids[material]",
+}
 URL_PARAMS_IGNORED = {"time", "search_id", "page", "disabled_personalization"}
+STATUS_PARAM = "attribute_ids[status]"
 
 
 # --------------------------------------------------------------------------
@@ -113,10 +130,12 @@ class Search:
             params["price_from"] = str(self.price_min)
         if self.price_max is not None:
             params["price_to"] = str(self.price_max)
-        if self.conditions and "status_ids" not in params:
+        if self.conditions and STATUS_PARAM not in params:
             ids = [CONDITIONS[normalize(c).replace(" ", "_")] for c in self.conditions]
-            params["status_ids"] = ",".join(str(i) for i in ids)
-        params.update({k: str(v) for k, v in self.api_params.items()})
+            params[STATUS_PARAM] = ",".join(str(i) for i in ids)
+        for k, v in self.api_params.items():
+            k = URL_PARAM_RENAMES.get(k.removesuffix("[]"), k)
+            params[k] = str(v)
         params["order"] = "newest_first"
         params["per_page"] = str(per_page)
         params["page"] = "1"
@@ -126,7 +145,7 @@ class Search:
 def params_from_vinted_url(url: str) -> dict[str, str]:
     """Convertit une URL de recherche copiée depuis le navigateur
     (ex. https://www.vinted.fr/catalog?search_text=veste&brand_ids[]=53&size_ids[]=208)
-    en paramètres pour l'API (brand_ids=53, size_ids=208...)."""
+    en paramètres pour l'API (attribute_ids[brand]=53, attribute_ids[size]=208...)."""
     grouped: dict[str, list[str]] = {}
     for key, value in parse_qsl(urlparse(url).query, keep_blank_values=False):
         key = key.removesuffix("[]")
@@ -183,25 +202,53 @@ class Item:
     def from_api(cls, d: dict, domain: str) -> "Item":
         price, currency = _parse_price(d.get("price"), d.get("currency"))
         total, _ = _parse_price(d.get("total_item_price"), currency)
-        photo = d.get("photo") or {}
-        url = d.get("url") or f"https://{domain}/items/{d.get('id')}"
+        photo = d.get("photo") or (d.get("photos") or [{}])[0] or {}
+        box = d.get("item_box") or {}
+
+        # Nouvelle API : marque en « first_line », « taille · état » en « second_line ».
+        brand = d.get("brand_title") or ""
+        size = d.get("size_title") or ""
+        condition = d.get("status") or ""
+        second = [p.strip() for p in str(box.get("second_line") or "").split("·") if p.strip()]
+        if not condition and second:
+            condition = second[-1]
+        if not size and len(second) >= 2:
+            size = second[0]
+        if not brand and box.get("first_line"):
+            brand = str(box["first_line"])
+
+        title = d.get("title") or ""
+        if not title and box.get("accessibility_label"):
+            title = str(box["accessibility_label"]).split(",")[0]
+
+        url = d.get("url") or d.get("path") or f"/items/{d.get('id') or box.get('item_id')}"
+        if url.startswith("/"):
+            url = f"https://{domain}{url}"
+        if price is None and total is not None:
+            price = total
         return cls(
-            id=int(d["id"]),
-            title=d.get("title") or "",
+            id=int(d.get("id") or box["item_id"]),
+            title=title or brand,
             price=price if price is not None else 0.0,
             currency=currency or "EUR",
             total_price=total,
-            brand=d.get("brand_title") or "",
-            size=d.get("size_title") or "",
-            condition=d.get("status") or "",
+            brand=brand,
+            size=size,
+            condition=condition,
             url=url,
-            photo=photo.get("url") or "",
+            photo=photo.get("url") or photo.get("full_size_url") or "",
             seller=(d.get("user") or {}).get("login") or "",
             raw=d,
         )
 
     def text_blob(self) -> str:
-        parts = [self.title, self.brand, self.raw.get("description") or ""]
+        box = self.raw.get("item_box") or {}
+        parts = [
+            self.title,
+            self.brand,
+            self.raw.get("description") or "",
+            str(box.get("accessibility_label") or ""),
+        ]
         return normalize(" ".join(parts))
 
     def summary(self) -> str:
@@ -241,9 +288,13 @@ def matches(item: Item, s: Search) -> tuple[bool, str]:
         return False, "prix trop élevé"
     if s.brands:
         brand = normalize(item.brand)
-        if not any(normalize(b) == brand for b in s.brands):
+        if brand:
+            ok = any(normalize(b) == brand for b in s.brands)
+        else:  # marque absente de la réponse : on la cherche dans le texte
+            ok = any(normalize(b) in item.text_blob() for b in s.brands)
+        if not ok:
             return False, f"marque {item.brand!r}"
-    if s.sizes:
+    if s.sizes and item.size:  # taille absente : le filtre de l'API suffit
         size = normalize(item.size)
         # « M / 38 / 10 » -> {"m", "38", "10"} ; on accepte si une taille demandée y figure.
         tokens = {t.strip() for t in size.replace("|", "/").split("/")} | {size}
@@ -276,51 +327,104 @@ def matches(item: Item, s: Search) -> tuple[bool, str]:
 # Client Vinted
 # --------------------------------------------------------------------------
 class VintedClient:
-    def __init__(self, domain: str, timeout: float = 20.0):
-        self.domain = domain
-        self.base = f"https://{domain}"
-        self.timeout = timeout
-        self.session = requests.Session()
-        self.session.headers.update(
-            {
-                "User-Agent": USER_AGENT,
-                "Accept": "application/json, text/plain, */*",
-                "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
-            }
-        )
-        self._has_cookies = False
+    """Recherche anonyme sur Vinted.
 
-    def refresh_cookies(self) -> None:
-        """Visite la page d'accueil pour obtenir les cookies de session anonymes."""
-        self.session.cookies.clear()
-        r = self.session.get(
-            self.base + "/",
-            headers={"Accept": "text/html,application/xhtml+xml"},
+    Depuis septembre 2026 : on charge la page d'accueil (www.) pour obtenir le
+    cookie « access_token_web » et l'en-tête « X-Anon-Id », puis on interroge
+    https://api.<domaine>/svc-catalogue/items."""
+
+    def __init__(self, domain: str, timeout: float = 20.0):
+        self.domain = domain if domain.startswith("www.") else "www." + domain
+        self.site = f"https://{self.domain}"
+        self.api = f"https://api.{self.domain.removeprefix('www.')}"
+        self.locale = LOCALES.get(self.domain.rsplit(".", 1)[-1], "fr-FR")
+        self.timeout = timeout
+        self.http = requests.Session()
+        self.token: str | None = None
+        self.anon_id: str | None = None
+
+    def refresh_session(self) -> None:
+        """Visite la page d'accueil pour obtenir le jeton de session anonyme."""
+        self.http.cookies.clear()
+        r = self.http.get(
+            self.site + "/",
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": f"{self.locale},en;q=0.5",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "none",
+                "Upgrade-Insecure-Requests": "1",
+            },
             timeout=self.timeout,
         )
         r.raise_for_status()
-        self._has_cookies = True
-        log.debug("Cookies obtenus : %s", list(self.session.cookies.keys()))
+        self.token = r.cookies.get("access_token_web") or self.http.cookies.get(
+            "access_token_web"
+        )
+        self.anon_id = (r.headers.get("X-Anon-Id") or "").strip() or None
+        if not self.token:
+            raise RuntimeError(
+                f"Vinted n'a pas fourni de jeton de session (HTTP {r.status_code}). "
+                "Le site bloque peut-être les robots."
+            )
+        log.debug("Session obtenue (anon_id=%s)", bool(self.anon_id))
+
+    def _api_headers(self) -> dict[str, str]:
+        h = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": f"{self.locale},en;q=0.5",
+            "Origin": self.site,
+            "Referer": self.site + "/",
+            "Locale": self.locale,
+            "Platform": "web",
+            "X-Next-App": "marketplace-web",
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-site",
+            "Cookie": f"access_token_web={self.token}",
+        }
+        if self.anon_id:
+            h["X-Anon-Id"] = self.anon_id
+        return h
 
     def search(self, params: dict[str, str]) -> list[dict]:
-        if not self._has_cookies:
-            self.refresh_cookies()
-        url = self.base + "/api/v2/catalog/items"
-        for attempt in range(3):
-            r = self.session.get(url, params=params, timeout=self.timeout)
-            if r.status_code in (401, 403):
-                log.info("Session expirée (%s), renouvellement des cookies…", r.status_code)
+        if not self.token:
+            self.refresh_session()
+        url = self.api + "/svc-catalogue/items"
+        params = dict(params)
+        status = None
+        for attempt in range(4):
+            r = requests.get(url, params=params, headers=self._api_headers(), timeout=self.timeout)
+            status = r.status_code
+            if status in (401, 403):
+                log.info("Session refusée (%s), renouvellement…", status)
                 time.sleep(2 + attempt * 3)
-                self.refresh_cookies()
+                self.refresh_session()
                 continue
-            if r.status_code == 429:
+            if status == 429:
                 wait = 30 * (attempt + 1)
                 log.warning("Trop de requêtes (429), pause de %ss…", wait)
                 time.sleep(wait)
                 continue
-            r.raise_for_status()
-            return r.json().get("items", [])
-        raise RuntimeError(f"Échec de la recherche après plusieurs essais (HTTP {r.status_code})")
+            if status == 400 and "order" in params:
+                log.warning("Requête refusée (400) : %s — nouvel essai sans tri.", r.text[:300])
+                params.pop("order")
+                continue
+            if not r.ok:
+                raise RuntimeError(
+                    f"Vinted a répondu HTTP {status} sur {url} : {r.text[:300]!r}"
+                )
+            data = r.json()
+            items = data.get("items")
+            if items is None:
+                raise RuntimeError(
+                    f"Réponse inattendue de Vinted (clés : {sorted(data)[:15]})"
+                )
+            return items
+        raise RuntimeError(f"Échec de la recherche après plusieurs essais (HTTP {status})")
 
 
 # --------------------------------------------------------------------------

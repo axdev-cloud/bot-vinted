@@ -68,7 +68,8 @@ def test_build_params_from_criteria():
     p = search().build_params()
     assert p["search_text"] == "veste en jean"
     assert p["price_from"] == "5" and p["price_to"] == "40"
-    assert p["status_ids"] == "2,6"
+    assert p["attribute_ids[status]"] == "2,6"
+    assert "status_ids" not in p
     assert p["order"] == "newest_first"
 
 
@@ -80,9 +81,9 @@ def test_vinted_url_conversion():
     p = vb.params_from_vinted_url(url)
     assert p == {
         "search_text": "veste",
-        "catalog_ids": "1206",
-        "brand_ids": "53,88",
-        "size_ids": "208",
+        "attribute_ids[catalog]": "1206",
+        "attribute_ids[brand]": "53,88",
+        "attribute_ids[size]": "208",
     }
     assert vb.domain_from_config({"searches": [{"vinted_url": url}]}) == "www.vinted.fr"
 
@@ -168,3 +169,85 @@ def test_telegram_error_is_readable(monkeypatch):
         assert "chat not found" in msg and "Démarrer" in msg and "SECRET123" not in msg
     else:
         raise AssertionError("aucune erreur levée")
+
+
+NEW_API_ITEM = {
+    "content_source": "search",
+    "favourite_count": 9,
+    "id": 7001,
+    "is_favourite": False,
+    "item_box": {
+        "accessibility_label": "Arc’teryx cérium M, Marque : Arc'teryx, 315,00 €, 331,45 €",
+        "first_line": "Arc'teryx",
+        "second_line": "M · Neuf avec étiquette",
+        "item_id": 7001,
+    },
+    "photo": {"full_size_url": "https://images1.vinted.net/x.jpg"},
+    "price": {"amount": "315.0", "currency_code": "EUR"},
+    "path": "/items/7001-arcteryx-cerium",
+}
+
+
+def cerium_search():
+    return vb.Search.from_dict(dict(
+        name="cerium", search_text="arc'teryx cerium", price_max=315,
+        brands=["Arc'teryx"], sizes=["M"], must_include=["cerium"],
+        conditions=["neuf_avec_etiquette"], exclude=["femme", "women"],
+    ))
+
+
+def test_new_api_item_format():
+    it = vb.Item.from_api(NEW_API_ITEM, "www.vinted.fr")
+    assert (it.id, it.brand, it.size, it.condition) == (7001, "Arc'teryx", "M", "Neuf avec étiquette")
+    assert it.title == "Arc’teryx cérium M"
+    assert it.url == "https://www.vinted.fr/items/7001-arcteryx-cerium"
+    assert it.photo.endswith("x.jpg") and it.price == 315.0
+    assert vb.matches(it, cerium_search()) == (True, "")
+
+
+def test_new_api_item_minimal_is_not_wrongly_rejected():
+    d = {"id": 5, "price": "200", "item_box": {
+        "accessibility_label": "Doudoune Arcteryx Cerium noire, Marque : Arc'teryx"}}
+    it = vb.Item.from_api(d, "www.vinted.fr")
+    assert vb.matches(it, cerium_search())[0]
+
+
+class FakeResp:
+    def __init__(self, status=200, json_data=None, cookies=None, headers=None, text=""):
+        self.status_code, self._json = status, json_data
+        self.cookies, self.headers, self.text = cookies or {}, headers or {}, text
+        self.ok = status < 400
+
+    def json(self):
+        return self._json
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise vb.requests.HTTPError(str(self.status_code))
+
+
+def test_client_uses_new_endpoint(monkeypatch):
+    calls = []
+    client = vb.VintedClient("www.vinted.fr")
+
+    def home(url, **kw):
+        calls.append(("home", url))
+        return FakeResp(cookies={"access_token_web": "TOK"}, headers={"X-Anon-Id": "ANON"})
+
+    def api(url, params=None, headers=None, **kw):
+        calls.append(("api", url, dict(params), headers))
+        if "order" in params:
+            return FakeResp(400, text="invalid order")
+        return FakeResp(json_data={"items": [NEW_API_ITEM]})
+
+    monkeypatch.setattr(client.http, "get", home)
+    monkeypatch.setattr(vb.requests, "get", api)
+    items = client.search(cerium_search().build_params())
+    assert items == [NEW_API_ITEM]
+    assert calls[0] == ("home", "https://www.vinted.fr/")
+    _, url, params, headers = calls[1]
+    assert url == "https://api.vinted.fr/svc-catalogue/items"
+    assert params["attribute_ids[status]"] == "6" and params["price_to"] == "315"
+    assert headers["Cookie"] == "access_token_web=TOK" and headers["X-Anon-Id"] == "ANON"
+    assert headers["Locale"] == "fr-FR"
+    assert "order" not in calls[2][2]  # nouvel essai sans tri après un 400
