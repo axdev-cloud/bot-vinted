@@ -1,0 +1,48 @@
+# Copie ce fichier en config.yaml puis adapte-le à ta recherche.
+
+# Site Vinted à interroger (www.vinted.fr, www.vinted.be, www.vinted.es...).
+domain: www.vinted.fr
+
+# Fréquence des recherches, en secondes. Évite de descendre sous 30 s.
+interval_seconds: 60
+
+# Au premier lancement, afficher aussi les annonces déjà en ligne ?
+# false = le bot ne te prévient que des NOUVELLES annonces publiées ensuite.
+notify_existing_on_start: false
+
+searches:
+  - name: "Veste en jean Levi's"
+
+    # --- Méthode 1 (la plus précise) -------------------------------------
+    # Fais ta recherche sur vinted.fr avec tous les filtres (catégorie, marque,
+    # taille, couleur, état, prix...), puis colle ici l'URL de la page.
+    # vinted_url: "https://www.vinted.fr/catalog?search_text=veste%20jean&brand_ids[]=10&size_ids[]=207"
+
+    # --- Méthode 2 : critères écrits à la main ---------------------------
+    search_text: "veste en jean"
+    price_min: 5
+    price_max: 40
+    brands: ["Levi's"]                 # comparé au nom de marque de l'annonce
+    sizes: ["M", "38"]                 # comparé à la taille affichée (ex. « M / 38 / 10 »)
+    colors: ["bleu"]                   # cherché dans le titre/la description
+    conditions: [neuf_avec_etiquette, neuf_sans_etiquette, tres_bon_etat]
+    #   valeurs possibles : neuf_avec_etiquette, neuf_sans_etiquette,
+    #                       tres_bon_etat, bon_etat, satisfaisant
+    must_include: []                   # mots obligatoires dans le titre/description
+    exclude: ["enfant", "trouée", "tache"]  # annonces ignorées si un de ces mots apparaît
+
+  # Tu peux ajouter d'autres recherches :
+  # - name: "Doudoune North Face"
+  #   search_text: "doudoune north face"
+  #   price_max: 80
+  #   sizes: ["L"]
+
+notifications:
+  # Discord : Paramètres du salon > Intégrations > Webhooks > copier l'URL.
+  discord:
+    webhook_url: ""
+  # Telegram : crée un bot avec @BotFather (token), puis récupère ton chat_id
+  # via @userinfobot.
+  telegram:
+    bot_token: ""
+    chat_id: ""

@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Bot Vinted : surveille les nouvelles annonces correspondant à tes critères
+et te prévient (console, Discord, Telegram) dès qu'une annonce apparaît.
+
+Usage :
+    python vinted_bot.py                 # boucle de surveillance (config.yaml)
+    python vinted_bot.py --once          # une seule recherche puis s'arrête
+    python vinted_bot.py -c autre.yaml   # autre fichier de configuration
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import random
+import sys
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlparse
+
+import requests
+import yaml
+
+log = logging.getLogger("vinted_bot")
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Identifiants Vinted des états d'un article.
+CONDITIONS = {
+    "neuf_avec_etiquette": 6,
+    "neuf_sans_etiquette": 1,
+    "tres_bon_etat": 2,
+    "bon_etat": 3,
+    "satisfaisant": 4,
+}
+
+# Paramètres de l'URL du site -> paramètres de l'API.
+URL_PARAM_RENAMES = {"catalog": "catalog_ids"}
+URL_PARAMS_IGNORED = {"time", "search_id", "page", "disabled_personalization"}
+
+
+# --------------------------------------------------------------------------
+# Utilitaires texte
+# --------------------------------------------------------------------------
+def normalize(text: str | None) -> str:
+    """Minuscules sans accents, pour comparer « Très bon état » et « tres bon etat »."""
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKD", str(text))
+    return "".join(c for c in text if not unicodedata.combining(c)).lower().strip()
+
+
+def as_list(value: Any) -> list:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [v for v in value if v is not None and v != ""]
+    return [value]
+
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+@dataclass
+class Search:
+    name: str
+    search_text: str = ""
+    vinted_url: str = ""
+    price_min: float | None = None
+    price_max: float | None = None
+    brands: list[str] = field(default_factory=list)
+    sizes: list[str] = field(default_factory=list)
+    colors: list[str] = field(default_factory=list)
+    conditions: list[str] = field(default_factory=list)
+    must_include: list[str] = field(default_factory=list)
+    exclude: list[str] = field(default_factory=list)
+    api_params: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Search":
+        unknown = set(data) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Clés inconnues dans une recherche : {sorted(unknown)}")
+        s = cls(**data)
+        for attr in ("brands", "sizes", "colors", "conditions", "must_include", "exclude"):
+            setattr(s, attr, [str(v) for v in as_list(getattr(s, attr))])
+        for c in s.conditions:
+            if normalize(c).replace(" ", "_") not in CONDITIONS:
+                raise ValueError(
+                    f"État inconnu « {c} » (valeurs possibles : {', '.join(CONDITIONS)})"
+                )
+        return s
+
+    def build_params(self, per_page: int = 96) -> dict[str, str]:
+        """Construit les paramètres de requête pour l'API catalog/items."""
+        params: dict[str, str] = {}
+        if self.vinted_url:
+            params.update(params_from_vinted_url(self.vinted_url))
+        if self.search_text:
+            params["search_text"] = self.search_text
+        if self.price_min is not None:
+            params["price_from"] = str(self.price_min)
+        if self.price_max is not None:
+            params["price_to"] = str(self.price_max)
+        if self.conditions and "status_ids" not in params:
+            ids = [CONDITIONS[normalize(c).replace(" ", "_")] for c in self.conditions]
+            params["status_ids"] = ",".join(str(i) for i in ids)
+        params.update({k: str(v) for k, v in self.api_params.items()})
+        params["order"] = "newest_first"
+        params["per_page"] = str(per_page)
+        params["page"] = "1"
+        return params
+
+
+def params_from_vinted_url(url: str) -> dict[str, str]:
+    """Convertit une URL de recherche copiée depuis le navigateur
+    (ex. https://www.vinted.fr/catalog?search_text=veste&brand_ids[]=53&size_ids[]=208)
+    en paramètres pour l'API (brand_ids=53, size_ids=208...)."""
+    grouped: dict[str, list[str]] = {}
+    for key, value in parse_qsl(urlparse(url).query, keep_blank_values=False):
+        key = key.removesuffix("[]")
+        key = URL_PARAM_RENAMES.get(key, key)
+        if key in URL_PARAMS_IGNORED:
+            continue
+        grouped.setdefault(key, []).append(value)
+    return {k: ",".join(v) for k, v in grouped.items()}
+
+
+def domain_from_config(cfg: dict) -> str:
+    domain = cfg.get("domain") or "www.vinted.fr"
+    for s in cfg.get("searches", []):
+        if s.get("vinted_url"):
+            host = urlparse(s["vinted_url"]).netloc
+            if host and not cfg.get("domain"):
+                domain = host
+                break
+    return domain
+
+
+def load_config(path: Path) -> dict:
+    if not path.exists():
+        sys.exit(
+            f"Fichier de configuration introuvable : {path}\n"
+            "Copie config.example.yaml en config.yaml puis remplis tes critères."
+        )
+    with path.open(encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    if not cfg.get("searches"):
+        sys.exit("La configuration doit contenir au moins une recherche dans « searches ».")
+    return cfg
+
+
+# --------------------------------------------------------------------------
+# Annonces
+# --------------------------------------------------------------------------
+@dataclass
+class Item:
+    id: int
+    title: str
+    price: float
+    currency: str
+    total_price: float | None
+    brand: str
+    size: str
+    condition: str
+    url: str
+    photo: str
+    seller: str
+    raw: dict
+
+    @classmethod
+    def from_api(cls, d: dict, domain: str) -> "Item":
+        price, currency = _parse_price(d.get("price"), d.get("currency"))
+        total, _ = _parse_price(d.get("total_item_price"), currency)
+        photo = d.get("photo") or {}
+        url = d.get("url") or f"https://{domain}/items/{d.get('id')}"
+        return cls(
+            id=int(d["id"]),
+            title=d.get("title") or "",
+            price=price if price is not None else 0.0,
+            currency=currency or "EUR",
+            total_price=total,
+            brand=d.get("brand_title") or "",
+            size=d.get("size_title") or "",
+            condition=d.get("status") or "",
+            url=url,
+            photo=photo.get("url") or "",
+            seller=(d.get("user") or {}).get("login") or "",
+            raw=d,
+        )
+
+    def text_blob(self) -> str:
+        parts = [self.title, self.brand, self.raw.get("description") or ""]
+        return normalize(" ".join(parts))
+
+    def summary(self) -> str:
+        total = f" ({self.total_price:.2f} {self.currency} avec frais)" if self.total_price else ""
+        return (
+            f"{self.title}\n"
+            f"  Prix : {self.price:.2f} {self.currency}{total}\n"
+            f"  Marque : {self.brand or '-'} | Taille : {self.size or '-'} | "
+            f"État : {self.condition or '-'}\n"
+            f"  {self.url}"
+        )
+
+
+def _parse_price(value: Any, currency: Any = None) -> tuple[float | None, str | None]:
+    """Le prix est soit une chaîne/un nombre, soit {"amount": "12.0", "currency_code": "EUR"}."""
+    if value is None:
+        return None, currency if isinstance(currency, str) else None
+    if isinstance(value, dict):
+        amount = value.get("amount")
+        cur = value.get("currency_code") or currency
+        try:
+            return float(amount), cur
+        except (TypeError, ValueError):
+            return None, cur
+    try:
+        return float(str(value).replace(",", ".")), currency if isinstance(currency, str) else None
+    except ValueError:
+        return None, None
+
+
+def matches(item: Item, s: Search) -> tuple[bool, str]:
+    """Filtrage local, en complément des filtres de l'API.
+    Renvoie (accepté, raison du refus)."""
+    if s.price_min is not None and item.price < s.price_min:
+        return False, "prix trop bas"
+    if s.price_max is not None and item.price > s.price_max:
+        return False, "prix trop élevé"
+    if s.brands:
+        brand = normalize(item.brand)
+        if not any(normalize(b) == brand for b in s.brands):
+            return False, f"marque {item.brand!r}"
+    if s.sizes:
+        size = normalize(item.size)
+        # « M / 38 / 10 » -> {"m", "38", "10"} ; on accepte si une taille demandée y figure.
+        tokens = {t.strip() for t in size.replace("|", "/").split("/")} | {size}
+        if not any(normalize(x) in tokens for x in s.sizes):
+            return False, f"taille {item.size!r}"
+    if s.conditions:
+        wanted = {normalize(c).replace("_", " ") for c in s.conditions}
+        if item.condition and normalize(item.condition) not in wanted:
+            return False, f"état {item.condition!r}"
+    blob = item.text_blob()
+    if s.colors:
+        colors_text = normalize(
+            " ".join(
+                str(item.raw.get(k) or "") for k in ("colour", "color", "color1", "color2")
+            )
+        )
+        haystack = blob + " " + colors_text
+        if not any(normalize(c) in haystack for c in s.colors):
+            return False, "couleur absente"
+    for word in s.must_include:
+        if normalize(word) not in blob:
+            return False, f"mot requis absent : {word!r}"
+    for word in s.exclude:
+        if normalize(word) in blob:
+            return False, f"mot exclu : {word!r}"
+    return True, ""
+
+
+# --------------------------------------------------------------------------
+# Client Vinted
+# --------------------------------------------------------------------------
+class VintedClient:
+    def __init__(self, domain: str, timeout: float = 20.0):
+        self.domain = domain
+        self.base = f"https://{domain}"
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+            }
+        )
+        self._has_cookies = False
+
+    def refresh_cookies(self) -> None:
+        """Visite la page d'accueil pour obtenir les cookies de session anonymes."""
+        self.session.cookies.clear()
+        r = self.session.get(
+            self.base + "/",
+            headers={"Accept": "text/html,application/xhtml+xml"},
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        self._has_cookies = True
+        log.debug("Cookies obtenus : %s", list(self.session.cookies.keys()))
+
+    def search(self, params: dict[str, str]) -> list[dict]:
+        if not self._has_cookies:
+            self.refresh_cookies()
+        url = self.base + "/api/v2/catalog/items"
+        for attempt in range(3):
+            r = self.session.get(url, params=params, timeout=self.timeout)
+            if r.status_code in (401, 403):
+                log.info("Session expirée (%s), renouvellement des cookies…", r.status_code)
+                time.sleep(2 + attempt * 3)
+                self.refresh_cookies()
+                continue
+            if r.status_code == 429:
+                wait = 30 * (attempt + 1)
+                log.warning("Trop de requêtes (429), pause de %ss…", wait)
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r.json().get("items", [])
+        raise RuntimeError(f"Échec de la recherche après plusieurs essais (HTTP {r.status_code})")
+
+
+# --------------------------------------------------------------------------
+# Notifications
+# --------------------------------------------------------------------------
+class Notifier:
+    def __init__(self, cfg: dict):
+        self.discord = (cfg.get("discord") or {}).get("webhook_url")
+        tg = cfg.get("telegram") or {}
+        self.tg_token = tg.get("bot_token")
+        self.tg_chat = tg.get("chat_id")
+
+    def send(self, search: Search, item: Item) -> None:
+        print(f"\n🧥 [{search.name}] Nouvelle annonce !\n{item.summary()}\n", flush=True)
+        if self.discord:
+            self._safe(self._discord, search, item)
+        if self.tg_token and self.tg_chat:
+            self._safe(self._telegram, search, item)
+
+    @staticmethod
+    def _safe(fn, *args) -> None:
+        try:
+            fn(*args)
+        except requests.RequestException as e:
+            log.warning("Notification échouée (%s) : %s", fn.__name__, e)
+
+    def _discord(self, search: Search, item: Item) -> None:
+        embed = {
+            "title": item.title[:250],
+            "url": item.url,
+            "description": f"Recherche : **{search.name}**",
+            "fields": [
+                {"name": "Prix", "value": f"{item.price:.2f} {item.currency}", "inline": True},
+                {"name": "Taille", "value": item.size or "-", "inline": True},
+                {"name": "Marque", "value": item.brand or "-", "inline": True},
+                {"name": "État", "value": item.condition or "-", "inline": True},
+            ],
+        }
+        if item.photo:
+            embed["image"] = {"url": item.photo}
+        requests.post(self.discord, json={"embeds": [embed]}, timeout=15).raise_for_status()
+
+    def _telegram(self, search: Search, item: Item) -> None:
+        text = f"🧥 [{search.name}] Nouvelle annonce !\n{item.summary()}"
+        api = f"https://api.telegram.org/bot{self.tg_token}"
+        if item.photo:
+            r = requests.post(
+                f"{api}/sendPhoto",
+                data={"chat_id": self.tg_chat, "photo": item.photo, "caption": text[:1024]},
+                timeout=15,
+            )
+            if r.ok:
+                return
+        requests.post(
+            f"{api}/sendMessage", data={"chat_id": self.tg_chat, "text": text}, timeout=15
+        ).raise_for_status()
+
+
+# --------------------------------------------------------------------------
+# Mémoire des annonces déjà vues
+# --------------------------------------------------------------------------
+class SeenStore:
+    def __init__(self, path: Path):
+        self.path = path
+        data: dict[str, list[int]] = {}
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                log.warning("%s illisible, on repart de zéro.", path)
+        self.data: dict[str, set[int]] = {k: set(v) for k, v in data.items()}
+
+    def has_search(self, name: str) -> bool:
+        return name in self.data
+
+    def seen(self, name: str, item_id: int) -> bool:
+        return item_id in self.data.get(name, ())
+
+    def add(self, name: str, ids) -> None:
+        current = self.data.setdefault(name, set())
+        current.update(ids)
+        # On garde les 5000 plus récents pour que le fichier ne grossisse pas indéfiniment.
+        if len(current) > 5000:
+            self.data[name] = set(sorted(current)[-5000:])
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        payload = {k: sorted(v) for k, v in self.data.items()}
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+# --------------------------------------------------------------------------
+# Boucle principale
+# --------------------------------------------------------------------------
+def run_search(
+    client: VintedClient,
+    search: Search,
+    store: SeenStore,
+    notifier: Notifier,
+    notify_existing: bool,
+    per_page: int,
+) -> int:
+    raw_items = client.search(search.build_params(per_page))
+    items = []
+    for d in raw_items:
+        try:
+            items.append(Item.from_api(d, client.domain))
+        except (KeyError, TypeError, ValueError) as e:
+            log.debug("Annonce ignorée (format inattendu) : %s", e)
+
+    first_run = not store.has_search(search.name)
+    new_count = 0
+    for item in reversed(items):  # du plus ancien au plus récent
+        if store.seen(search.name, item.id):
+            continue
+        ok, reason = matches(item, search)
+        if not ok:
+            log.debug("Refusée [%s] %s : %s", search.name, item.title, reason)
+            continue
+        if first_run and not notify_existing:
+            continue
+        notifier.send(search, item)
+        new_count += 1
+
+    store.add(search.name, [i.id for i in items])
+    if first_run and not notify_existing:
+        log.info(
+            "[%s] Première recherche : %d annonces existantes mémorisées, "
+            "tu seras prévenu des prochaines.",
+            search.name,
+            len(items),
+        )
+    return new_count
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Bot de surveillance Vinted")
+    parser.add_argument("-c", "--config", default="config.yaml", type=Path)
+    parser.add_argument("--once", action="store_true", help="une seule passe puis arrêt")
+    parser.add_argument(
+        "--show-existing",
+        action="store_true",
+        help="affiche aussi les annonces déjà en ligne au premier passage",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    cfg = load_config(args.config)
+    searches = [Search.from_dict(s) for s in cfg["searches"]]
+    interval = float(cfg.get("interval_seconds", 60))
+    per_page = int(cfg.get("per_page", 96))
+    notify_existing = args.show_existing or bool(cfg.get("notify_existing_on_start", False))
+
+    client = VintedClient(domain_from_config(cfg))
+    notifier = Notifier(cfg.get("notifications") or {})
+    store = SeenStore(Path(cfg.get("seen_file", "seen_items.json")))
+
+    log.info(
+        "Surveillance de %d recherche(s) sur %s, toutes les %ss. Ctrl+C pour arrêter.",
+        len(searches),
+        client.domain,
+        int(interval),
+    )
+    try:
+        while True:
+            for s in searches:
+                try:
+                    n = run_search(client, s, store, notifier, notify_existing, per_page)
+                    log.info("[%s] %d nouvelle(s) annonce(s).", s.name, n)
+                except (requests.RequestException, RuntimeError, ValueError) as e:
+                    log.error("[%s] Erreur : %s", s.name, e)
+                store.save()
+                time.sleep(random.uniform(2, 5))  # petite pause entre deux recherches
+            if args.once:
+                break
+            # Un peu d'aléatoire pour ne pas interroger Vinted à intervalle fixe.
+            time.sleep(interval * random.uniform(0.85, 1.15))
+    except KeyboardInterrupt:
+        log.info("Arrêt demandé.")
+    finally:
+        store.save()
+
+
+if __name__ == "__main__":
+    main()

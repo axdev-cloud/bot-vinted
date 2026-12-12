@@ -1,0 +1,5 @@
+config.yaml
+seen_items.json
+seen_items.tmp
+__pycache__/
+.venv/

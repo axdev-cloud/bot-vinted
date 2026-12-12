@@ -1,0 +1,137 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import vinted_bot as vb
+
+
+def make_item(**over):
+    d = {
+        "id": 1,
+        "title": "Veste en jean Levi's bleue",
+        "price": {"amount": "25.0", "currency_code": "EUR"},
+        "total_item_price": {"amount": "27.45", "currency_code": "EUR"},
+        "brand_title": "Levi's",
+        "size_title": "M / 38 / 10",
+        "status": "Très bon état",
+        "url": "https://www.vinted.fr/items/1-veste",
+        "photo": {"url": "https://img/1.jpg"},
+        "user": {"login": "vendeur"},
+    }
+    d.update(over)
+    return vb.Item.from_api(d, "www.vinted.fr")
+
+
+def search(**over):
+    base = dict(
+        name="t",
+        search_text="veste en jean",
+        price_min=5,
+        price_max=40,
+        brands=["levis", "Levi's"],
+        sizes=["M"],
+        colors=["bleu"],
+        conditions=["tres_bon_etat", "neuf_avec_etiquette"],
+        exclude=["enfant"],
+    )
+    base.update(over)
+    return vb.Search.from_dict(base)
+
+
+def test_item_parsing():
+    it = make_item()
+    assert it.price == 25.0 and it.total_price == 27.45 and it.currency == "EUR"
+    assert vb.Item.from_api({"id": 2, "price": "12,5"}, "www.vinted.fr").price == 12.5
+
+
+def test_match_ok():
+    assert vb.matches(make_item(), search()) == (True, "")
+
+
+def test_rejections():
+    s = search()
+    assert not vb.matches(make_item(price={"amount": "60", "currency_code": "EUR"}), s)[0]
+    assert not vb.matches(make_item(brand_title="Zara"), s)[0]
+    assert not vb.matches(make_item(size_title="XL / 44"), s)[0]
+    assert not vb.matches(make_item(status="Satisfaisant"), s)[0]
+    assert not vb.matches(make_item(title="Veste jean enfant bleue"), s)[0]
+    assert not vb.matches(make_item(title="Veste en jean noire"), s)[0]
+
+
+def test_size_number_matches():
+    assert vb.matches(make_item(), search(sizes=["38"]))[0]
+    assert not vb.matches(make_item(size_title="L / 40"), search(sizes=["38"]))[0]
+
+
+def test_build_params_from_criteria():
+    p = search().build_params()
+    assert p["search_text"] == "veste en jean"
+    assert p["price_from"] == "5" and p["price_to"] == "40"
+    assert p["status_ids"] == "2,6"
+    assert p["order"] == "newest_first"
+
+
+def test_vinted_url_conversion():
+    url = (
+        "https://www.vinted.fr/catalog?search_text=veste&catalog[]=1206"
+        "&brand_ids[]=53&brand_ids[]=88&size_ids[]=208&time=123&page=2"
+    )
+    p = vb.params_from_vinted_url(url)
+    assert p == {
+        "search_text": "veste",
+        "catalog_ids": "1206",
+        "brand_ids": "53,88",
+        "size_ids": "208",
+    }
+    assert vb.domain_from_config({"searches": [{"vinted_url": url}]}) == "www.vinted.fr"
+
+
+def test_bad_condition_rejected():
+    try:
+        search(conditions=["comme neuf"])
+    except ValueError:
+        return
+    raise AssertionError("état invalide accepté")
+
+
+class FakeClient:
+    domain = "www.vinted.fr"
+
+    def __init__(self, batches):
+        self.batches = batches
+
+    def search(self, params):
+        return self.batches.pop(0)
+
+
+class CollectNotifier:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, s, item):
+        self.sent.append(item.id)
+
+
+def raw(i, **over):
+    d = {"id": i, "title": "Veste en jean bleue", "price": "20", "brand_title": "Levi's",
+         "size_title": "M", "status": "Très bon état"}
+    d.update(over)
+    return d
+
+
+def test_run_search_only_notifies_new(tmp_path):
+    store = vb.SeenStore(tmp_path / "seen.json")
+    client = FakeClient([
+        [raw(1), raw(2)],                          # premier passage : mémorisé seulement
+        [raw(3), raw(4, brand_title="Zara"), raw(1), raw(2)],
+        [raw(3), raw(1)],
+    ])
+    n = CollectNotifier()
+    s = search()
+    assert vb.run_search(client, s, store, n, False, 96) == 0
+    assert vb.run_search(client, s, store, n, False, 96) == 1
+    assert vb.run_search(client, s, store, n, False, 96) == 0
+    assert n.sent == [3]
+    store.save()
+    assert vb.SeenStore(tmp_path / "seen.json").seen("t", 4)
