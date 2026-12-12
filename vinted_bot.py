@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import random
 import sys
 import time
@@ -323,10 +324,28 @@ class VintedClient:
 # --------------------------------------------------------------------------
 class Notifier:
     def __init__(self, cfg: dict):
-        self.discord = (cfg.get("discord") or {}).get("webhook_url")
+        # Les variables d'environnement (secrets GitHub) passent avant le fichier.
         tg = cfg.get("telegram") or {}
-        self.tg_token = tg.get("bot_token")
-        self.tg_chat = tg.get("chat_id")
+        self.discord = os.environ.get("DISCORD_WEBHOOK_URL") or (
+            cfg.get("discord") or {}
+        ).get("webhook_url")
+        self.tg_token = os.environ.get("TELEGRAM_BOT_TOKEN") or tg.get("bot_token")
+        self.tg_chat = os.environ.get("TELEGRAM_CHAT_ID") or tg.get("chat_id")
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.discord or (self.tg_token and self.tg_chat))
+
+    def send_text(self, text: str) -> None:
+        print(text, flush=True)
+        if self.discord:
+            requests.post(self.discord, json={"content": text}, timeout=15).raise_for_status()
+        if self.tg_token and self.tg_chat:
+            requests.post(
+                f"https://api.telegram.org/bot{self.tg_token}/sendMessage",
+                data={"chat_id": self.tg_chat, "text": text},
+                timeout=15,
+            ).raise_for_status()
 
     def send(self, search: Search, item: Item) -> None:
         print(f"\n🧥 [{search.name}] Nouvelle annonce !\n{item.summary()}\n", flush=True)
@@ -461,6 +480,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="affiche aussi les annonces déjà en ligne au premier passage",
     )
+    parser.add_argument(
+        "--test-notification",
+        action="store_true",
+        help="envoie un message de test sur Discord/Telegram puis s'arrête",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -480,19 +504,34 @@ def main(argv: list[str] | None = None) -> None:
     notifier = Notifier(cfg.get("notifications") or {})
     store = SeenStore(Path(cfg.get("seen_file", "seen_items.json")))
 
+    if args.test_notification:
+        if not notifier.configured:
+            sys.exit("Aucune notification configurée (Telegram ou Discord).")
+        try:
+            notifier.send_text(
+                "✅ Bot Vinted connecté ! Tu recevras ici les nouvelles annonces de : "
+                + ", ".join(s.name for s in searches)
+            )
+        except requests.RequestException as e:
+            sys.exit(f"Envoi impossible, vérifie le token et le chat_id : {e}")
+        return
+
     log.info(
         "Surveillance de %d recherche(s) sur %s, toutes les %ss. Ctrl+C pour arrêter.",
         len(searches),
         client.domain,
         int(interval),
     )
+    failures = 0
     try:
         while True:
+            failures = 0
             for s in searches:
                 try:
                     n = run_search(client, s, store, notifier, notify_existing, per_page)
                     log.info("[%s] %d nouvelle(s) annonce(s).", s.name, n)
                 except (requests.RequestException, RuntimeError, ValueError) as e:
+                    failures += 1
                     log.error("[%s] Erreur : %s", s.name, e)
                 store.save()
                 time.sleep(random.uniform(2, 5))  # petite pause entre deux recherches
@@ -504,6 +543,9 @@ def main(argv: list[str] | None = None) -> None:
         log.info("Arrêt demandé.")
     finally:
         store.save()
+    if args.once and failures == len(searches):
+        # Code d'erreur : GitHub Actions marque l'exécution en échec et envoie un e-mail.
+        sys.exit("Toutes les recherches ont échoué.")
 
 
 if __name__ == "__main__":

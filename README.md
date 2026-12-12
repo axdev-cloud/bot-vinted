@@ -3,7 +3,39 @@
 Bot qui surveille Vinted et te prévient dès qu'une annonce correspondant à tes
 critères (marque, taille, prix, état, couleur, mots-clés…) est publiée.
 
-## Installation
+## 📱 Utilisation depuis ton téléphone (sans ordinateur)
+
+Le bot tourne tout seul sur les serveurs de GitHub (toutes les 30 min) et
+t'envoie les nouvelles annonces sur **Telegram**. Tout se fait depuis le
+navigateur de ton téléphone.
+
+1. **Crée ton bot Telegram** : dans Telegram, ouvre **@BotFather**, envoie
+   `/newbot` et choisis un nom. Il te donne un **token** (`123456:ABC...`).
+   Ouvre ensuite ton nouveau bot et appuie sur **Démarrer**.
+2. **Trouve ton chat_id** : ouvre **@userinfobot** dans Telegram. Il t'envoie
+   ton identifiant, un nombre comme `123456789`.
+3. **Ajoute les deux secrets** sur github.com, dans le dépôt :
+   *Settings › Secrets and variables › Actions › New repository secret*
+   - `TELEGRAM_BOT_TOKEN` = le token
+   - `TELEGRAM_CHAT_ID` = le nombre
+4. **Décris ta veste** : ouvre `config.yaml` sur github.com, appuie sur le
+   crayon ✏️, remplis tes critères, puis *Commit changes*. Astuce : dans l'appli
+   Vinted, fais ta recherche avec les filtres, appuie sur *Partager*, copie le
+   lien et colle-le dans `vinted_url`.
+5. **Teste** : onglet *Actions › Bot Vinted › Run workflow*, coche « Envoyer
+   seulement un message de test », puis *Run workflow*. Tu dois recevoir
+   « ✅ Bot Vinted connecté ! » sur Telegram.
+
+Au premier passage, le bot mémorise les annonces déjà en ligne. Tu reçois
+ensuite les nouvelles. Si une exécution échoue (par exemple si Vinted bloque
+les serveurs de GitHub), GitHub t'envoie un e-mail.
+
+> Fréquence : sur un dépôt privé, GitHub offre environ 2000 minutes gratuites
+> par mois, d'où les 30 min. Pour vérifier plus souvent, modifie la ligne
+> `cron` dans `.github/workflows/vinted-bot.yml` : `*/15 * * * *` pour
+> 15 min. Cela peut dépasser le quota gratuit, sauf si le dépôt est public.
+
+## Installation sur ordinateur
 
 Il faut Python 3.10 ou plus récent.
 
