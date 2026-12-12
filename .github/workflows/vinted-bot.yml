@@ -6,6 +6,8 @@ on:
     # public ; s'il redevient privé, repasser à "*/30 * * * *" pour rester dans le
     # quota gratuit. GitHub peut parfois démarrer avec quelques minutes de retard.
     - cron: "*/5 * * * *"
+    # Récapitulatif quotidien sur Telegram, vers 20 h (heure de Paris en hiver).
+    - cron: "7 19 * * *"
   workflow_dispatch:
     inputs:
       test:
@@ -57,7 +59,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python vinted_bot.py --once ${{ inputs.send_all && '--send-all' || '' }}
+        run: >-
+          python vinted_bot.py --once
+          ${{ inputs.send_all && '--send-all' || '' }}
+          ${{ github.event.schedule == '7 19 * * *' && '--heartbeat' || '' }}
 
       - name: Sauvegarder les annonces déjà vues
         if: ${{ always() && !inputs.test && hashFiles('seen_items.json') != '' }}

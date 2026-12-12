@@ -270,3 +270,12 @@ def test_send_all_sends_current_matching_items(tmp_path, monkeypatch):
     n = TextNotifier()
     assert vb.run_search(client, search(), store, n, False, 96, send_all=True) == 2
     assert sorted(n.sent) == [1, 2] and "2 annonce(s)" in n.texts[0]
+
+
+def test_heartbeat_text(tmp_path):
+    s = search()
+    store = vb.SeenStore(tmp_path / "seen.json")
+    vb.run_search(FakeClient([[raw(1), raw(2, brand_title="Zara")]]), s, store,
+                  CollectNotifier(), False, 96)
+    txt = vb.heartbeat_text([s, search(name="autre")], {"autre": "HTTP 404"})
+    assert "1 annonce(s)" in txt and "sur 2" in txt and "⚠️ autre" in txt

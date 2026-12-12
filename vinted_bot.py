@@ -103,6 +103,9 @@ class Search:
     must_include: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
     api_params: dict[str, str] = field(default_factory=dict)
+    # Statistiques de la dernière recherche (pour le récapitulatif quotidien).
+    last_total: int = field(default=0, repr=False)
+    last_matching: int = field(default=0, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict) -> "Search":
@@ -586,6 +589,8 @@ def run_search(
         except (KeyError, TypeError, ValueError) as e:
             log.debug("Annonce ignorée (format inattendu) : %s", e)
 
+    search.last_total = len(items)
+    search.last_matching = sum(1 for i in items if matches(i, search)[0])
     if send_all:
         return _send_all(search, items, store, notifier)
 
@@ -649,6 +654,26 @@ def _send_all(search: Search, items: list[Item], store: SeenStore, notifier: Not
     return len(to_send)
 
 
+def heartbeat_text(searches: list[Search], errors: dict[str, str]) -> str:
+    lines = ["🤖 Récap du jour : le bot Vinted tourne (une recherche toutes les 5 min)."]
+    for s in searches:
+        if s.name in errors:
+            lines.append(f"⚠️ {s.name} : la dernière recherche a échoué ({errors[s.name][:150]})")
+        else:
+            lines.append(
+                f"✅ {s.name} : {s.last_matching} annonce(s) en ligne correspondent "
+                f"à tes critères (sur {s.last_total} renvoyées par Vinted)."
+            )
+    return "\n".join(lines)
+
+
+def send_heartbeat(notifier: Notifier, searches: list[Search], errors: dict[str, str]) -> None:
+    try:
+        notifier.send_text(heartbeat_text(searches, errors))
+    except (requests.RequestException, RuntimeError) as e:
+        log.warning("Récapitulatif non envoyé : %s", e)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Bot de surveillance Vinted")
     parser.add_argument("-c", "--config", default="config.yaml", type=Path)
@@ -662,6 +687,11 @@ def main(argv: list[str] | None = None) -> None:
         "--send-all",
         action="store_true",
         help="envoie toutes les annonces actuellement en ligne qui correspondent",
+    )
+    parser.add_argument(
+        "--heartbeat",
+        action="store_true",
+        help="envoie un récapitulatif sur Telegram/Discord après la recherche",
     )
     parser.add_argument(
         "--test-notification",
@@ -709,9 +739,11 @@ def main(argv: list[str] | None = None) -> None:
         int(interval),
     )
     failures = 0
+    errors: dict[str, str] = {}
     try:
         while True:
             failures = 0
+            errors.clear()
             for s in searches:
                 try:
                     n = run_search(
@@ -720,6 +752,7 @@ def main(argv: list[str] | None = None) -> None:
                     log.info("[%s] %d nouvelle(s) annonce(s).", s.name, n)
                 except (requests.RequestException, RuntimeError, ValueError) as e:
                     failures += 1
+                    errors[s.name] = str(e)
                     log.error("[%s] Erreur : %s", s.name, e)
                 store.save()
                 time.sleep(random.uniform(2, 5))  # petite pause entre deux recherches
@@ -731,6 +764,8 @@ def main(argv: list[str] | None = None) -> None:
         log.info("Arrêt demandé.")
     finally:
         store.save()
+    if args.heartbeat:
+        send_heartbeat(notifier, searches, errors)
     if args.once and failures == len(searches):
         # Code d'erreur : GitHub Actions marque l'exécution en échec et envoie un e-mail.
         sys.exit("Toutes les recherches ont échoué.")
