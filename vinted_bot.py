@@ -347,6 +347,11 @@ def telegram_call(token: str, method: str, data: dict) -> None:
     except ValueError:
         desc = r.text[:200]
     hint = next((h for k, h in TELEGRAM_HINTS.items() if k in desc.lower()), "")
+    if r.status_code == 404:
+        hint = (
+            "le token TELEGRAM_BOT_TOKEN est mal formé. Il doit ressembler à "
+            "123456789:AAH... (des chiffres, deux-points, puis environ 35 caractères)"
+        )
     raise RuntimeError(
         f"Telegram a refusé ({r.status_code}) : {desc}" + (f" → {hint}" if hint else "")
     )
@@ -359,8 +364,13 @@ class Notifier:
         self.discord = os.environ.get("DISCORD_WEBHOOK_URL") or (
             cfg.get("discord") or {}
         ).get("webhook_url")
-        self.tg_token = os.environ.get("TELEGRAM_BOT_TOKEN") or tg.get("bot_token")
-        self.tg_chat = os.environ.get("TELEGRAM_CHAT_ID") or tg.get("chat_id")
+        token = (os.environ.get("TELEGRAM_BOT_TOKEN") or tg.get("bot_token") or "").strip()
+        if token.lower().startswith("bot") and ":" in token:
+            token = token[3:]  # « bot123:ABC » collé par erreur
+        self.tg_token = "".join(token.split())  # retire espaces et retours à la ligne
+        self.tg_chat = "".join(
+            str(os.environ.get("TELEGRAM_CHAT_ID") or tg.get("chat_id") or "").split()
+        )
 
     @property
     def configured(self) -> bool:
