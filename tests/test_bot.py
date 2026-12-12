@@ -153,3 +153,18 @@ def test_arcteryx_cerium():
     assert not vb.matches(make_item(title="Arc'teryx Cerium Women's", brand_title="Arc'teryx",
                                     size_title="M", status="Neuf avec étiquette",
                                     price="200"), s)[0]
+
+
+def test_telegram_error_is_readable(monkeypatch):
+    class R:
+        ok, status_code = False, 400
+        def json(self):
+            return {"ok": False, "description": "Bad Request: chat not found"}
+    monkeypatch.setattr(vb.requests, "post", lambda *a, **k: R())
+    try:
+        vb.telegram_call("SECRET123", "sendMessage", {"chat_id": "1", "text": "x"})
+    except RuntimeError as e:
+        msg = str(e)
+        assert "chat not found" in msg and "Démarrer" in msg and "SECRET123" not in msg
+    else:
+        raise AssertionError("aucune erreur levée")

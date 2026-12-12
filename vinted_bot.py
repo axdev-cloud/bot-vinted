@@ -326,6 +326,32 @@ class VintedClient:
 # --------------------------------------------------------------------------
 # Notifications
 # --------------------------------------------------------------------------
+TELEGRAM_HINTS = {
+    "unauthorized": "le token TELEGRAM_BOT_TOKEN est incorrect (recopie-le depuis @BotFather)",
+    "chat not found": "le TELEGRAM_CHAT_ID est incorrect, ou tu n'as pas appuyé sur Démarrer dans ton bot",
+    "bot can't initiate": "ouvre ton bot dans Telegram et appuie sur Démarrer",
+    "bot was blocked": "tu as bloqué le bot dans Telegram : débloque-le",
+}
+
+
+def telegram_call(token: str, method: str, data: dict) -> None:
+    """Appelle l'API Telegram et lève une erreur lisible (sans jamais afficher le token)."""
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{token}/{method}", data=data, timeout=15)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Telegram injoignable : {type(e).__name__}") from None
+    if r.ok:
+        return
+    try:
+        desc = r.json().get("description", "")
+    except ValueError:
+        desc = r.text[:200]
+    hint = next((h for k, h in TELEGRAM_HINTS.items() if k in desc.lower()), "")
+    raise RuntimeError(
+        f"Telegram a refusé ({r.status_code}) : {desc}" + (f" → {hint}" if hint else "")
+    )
+
+
 class Notifier:
     def __init__(self, cfg: dict):
         # Les variables d'environnement (secrets GitHub) passent avant le fichier.
@@ -345,11 +371,7 @@ class Notifier:
         if self.discord:
             requests.post(self.discord, json={"content": text}, timeout=15).raise_for_status()
         if self.tg_token and self.tg_chat:
-            requests.post(
-                f"https://api.telegram.org/bot{self.tg_token}/sendMessage",
-                data={"chat_id": self.tg_chat, "text": text},
-                timeout=15,
-            ).raise_for_status()
+            telegram_call(self.tg_token, "sendMessage", {"chat_id": self.tg_chat, "text": text})
 
     def send(self, search: Search, item: Item) -> None:
         print(f"\n🧥 [{search.name}] Nouvelle annonce !\n{item.summary()}\n", flush=True)
@@ -362,7 +384,7 @@ class Notifier:
     def _safe(fn, *args) -> None:
         try:
             fn(*args)
-        except requests.RequestException as e:
+        except (requests.RequestException, RuntimeError) as e:
             log.warning("Notification échouée (%s) : %s", fn.__name__, e)
 
     def _discord(self, search: Search, item: Item) -> None:
@@ -383,18 +405,17 @@ class Notifier:
 
     def _telegram(self, search: Search, item: Item) -> None:
         text = f"🧥 [{search.name}] Nouvelle annonce !\n{item.summary()}"
-        api = f"https://api.telegram.org/bot{self.tg_token}"
         if item.photo:
-            r = requests.post(
-                f"{api}/sendPhoto",
-                data={"chat_id": self.tg_chat, "photo": item.photo, "caption": text[:1024]},
-                timeout=15,
-            )
-            if r.ok:
+            try:
+                telegram_call(
+                    self.tg_token,
+                    "sendPhoto",
+                    {"chat_id": self.tg_chat, "photo": item.photo, "caption": text[:1024]},
+                )
                 return
-        requests.post(
-            f"{api}/sendMessage", data={"chat_id": self.tg_chat, "text": text}, timeout=15
-        ).raise_for_status()
+            except RuntimeError:
+                pass  # photo refusée : on envoie le texte seul
+        telegram_call(self.tg_token, "sendMessage", {"chat_id": self.tg_chat, "text": text})
 
 
 # --------------------------------------------------------------------------
@@ -510,14 +531,17 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.test_notification:
         if not notifier.configured:
-            sys.exit("Aucune notification configurée (Telegram ou Discord).")
+            sys.exit(
+                "Aucune notification configurée : vérifie que les secrets GitHub "
+                "TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID existent (noms exacts)."
+            )
         try:
             notifier.send_text(
                 "✅ Bot Vinted connecté ! Tu recevras ici les nouvelles annonces de : "
                 + ", ".join(s.name for s in searches)
             )
-        except requests.RequestException as e:
-            sys.exit(f"Envoi impossible, vérifie le token et le chat_id : {e}")
+        except (requests.RequestException, RuntimeError) as e:
+            sys.exit(f"Envoi impossible : {e}")
         return
 
     log.info(
