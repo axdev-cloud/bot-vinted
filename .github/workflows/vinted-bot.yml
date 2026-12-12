@@ -59,10 +59,16 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: >-
-          python vinted_bot.py --once
-          ${{ inputs.send_all && '--send-all' || '' }}
-          ${{ github.event.schedule == '7 19 * * *' && '--heartbeat' || '' }}
+        run: |
+          EXTRA=""
+          if [ "${{ inputs.send_all }}" = "true" ]; then EXTRA="--send-all"; fi
+          # Récapitulatif quotidien : à la première recherche après 19 h UTC (20 h à Paris),
+          # que le bot soit lancé par GitHub ou par un service de minuterie externe.
+          NOW=$(date -u +%H%M)
+          if [ "${{ github.event.schedule }}" = "7 19 * * *" ] || { [ "$NOW" -ge 1900 ] && [ "$NOW" -lt 1905 ]; }; then
+            EXTRA="$EXTRA --heartbeat"
+          fi
+          python vinted_bot.py --once $EXTRA
 
       - name: Sauvegarder les annonces déjà vues
         if: ${{ always() && !inputs.test && hashFiles('seen_items.json') != '' }}
