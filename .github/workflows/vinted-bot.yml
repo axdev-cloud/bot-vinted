@@ -11,6 +11,10 @@ on:
         description: "Envoyer seulement un message de test sur Telegram/Discord"
         type: boolean
         default: false
+      send_all:
+        description: "Envoyer toutes les annonces actuellement en ligne"
+        type: boolean
+        default: false
 
 concurrency:
   group: vinted-bot
@@ -52,7 +56,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python vinted_bot.py --once
+        run: python vinted_bot.py --once ${{ inputs.send_all && '--send-all' || '' }}
 
       - name: Sauvegarder les annonces déjà vues
         if: ${{ always() && !inputs.test && hashFiles('seen_items.json') != '' }}

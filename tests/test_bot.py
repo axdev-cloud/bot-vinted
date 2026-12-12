@@ -251,3 +251,22 @@ def test_client_uses_new_endpoint(monkeypatch):
     assert headers["Cookie"] == "access_token_web=TOK" and headers["X-Anon-Id"] == "ANON"
     assert headers["Locale"] == "fr-FR"
     assert "order" not in calls[2][2]  # nouvel essai sans tri après un 400
+
+
+class TextNotifier(CollectNotifier):
+    def __init__(self):
+        super().__init__()
+        self.texts = []
+
+    def send_text(self, text):
+        self.texts.append(text)
+
+
+def test_send_all_sends_current_matching_items(tmp_path, monkeypatch):
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    store = vb.SeenStore(tmp_path / "seen.json")
+    store.add("t", [1, 2])  # déjà vues : elles doivent quand même partir
+    client = FakeClient([[raw(1), raw(2), raw(3, brand_title="Zara")]])
+    n = TextNotifier()
+    assert vb.run_search(client, search(), store, n, False, 96, send_all=True) == 2
+    assert sorted(n.sent) == [1, 2] and "2 annonce(s)" in n.texts[0]

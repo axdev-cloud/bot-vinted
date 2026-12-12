@@ -9,7 +9,7 @@ notify_existing_on_start: false
 searches:
   - name: "Arc'teryx Cerium M"
     search_text: "arc'teryx cerium"
-    price_max: 315                     # prix de l'annonce repérée : alerte si c'est moins cher ou égal
+    # price_max: 315                   # pas de limite de prix (enlève le # pour en remettre une)
     brands: ["Arc'teryx"]
     sizes: ["M"]
     must_include: ["cerium"]           # écarte les autres modèles (Atom, Beta, Thorium...)

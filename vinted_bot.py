@@ -576,6 +576,7 @@ def run_search(
     notifier: Notifier,
     notify_existing: bool,
     per_page: int,
+    send_all: bool = False,
 ) -> int:
     raw_items = client.search(search.build_params(per_page))
     items = []
@@ -584,6 +585,9 @@ def run_search(
             items.append(Item.from_api(d, client.domain))
         except (KeyError, TypeError, ValueError) as e:
             log.debug("Annonce ignorée (format inattendu) : %s", e)
+
+    if send_all:
+        return _send_all(search, items, store, notifier)
 
     first_run = not store.has_search(search.name)
     new_count = 0
@@ -610,6 +614,35 @@ def run_search(
     return new_count
 
 
+MAX_SEND_ALL = 50
+
+
+def _send_all(search: Search, items: list[Item], store: SeenStore, notifier: Notifier) -> int:
+    """Envoie toutes les annonces actuellement en ligne qui correspondent aux critères."""
+    matching = [i for i in items if matches(i, search)[0]]
+    log.info(
+        "[%s] %d annonce(s) renvoyée(s) par Vinted, %d correspondent à tes critères.",
+        search.name,
+        len(items),
+        len(matching),
+    )
+    header = (
+        f"📋 [{search.name}] {len(matching)} annonce(s) actuellement en ligne"
+        + (f", envoi des {MAX_SEND_ALL} plus récentes" if len(matching) > MAX_SEND_ALL else "")
+        + (" :" if matching else ". Rien ne correspond pour l'instant.")
+    )
+    try:
+        notifier.send_text(header)
+    except (requests.RequestException, RuntimeError) as e:
+        log.warning("Notification échouée : %s", e)
+    to_send = matching[:MAX_SEND_ALL]
+    for item in reversed(to_send):  # la plus récente arrive en dernier
+        notifier.send(search, item)
+        time.sleep(0.5)  # Telegram limite le nombre de messages par seconde
+    store.add(search.name, [i.id for i in items])
+    return len(to_send)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Bot de surveillance Vinted")
     parser.add_argument("-c", "--config", default="config.yaml", type=Path)
@@ -618,6 +651,11 @@ def main(argv: list[str] | None = None) -> None:
         "--show-existing",
         action="store_true",
         help="affiche aussi les annonces déjà en ligne au premier passage",
+    )
+    parser.add_argument(
+        "--send-all",
+        action="store_true",
+        help="envoie toutes les annonces actuellement en ligne qui correspondent",
     )
     parser.add_argument(
         "--test-notification",
@@ -670,7 +708,9 @@ def main(argv: list[str] | None = None) -> None:
             failures = 0
             for s in searches:
                 try:
-                    n = run_search(client, s, store, notifier, notify_existing, per_page)
+                    n = run_search(
+                        client, s, store, notifier, notify_existing, per_page, args.send_all
+                    )
                     log.info("[%s] %d nouvelle(s) annonce(s).", s.name, n)
                 except (requests.RequestException, RuntimeError, ValueError) as e:
                     failures += 1
