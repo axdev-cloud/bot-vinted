@@ -13,9 +13,7 @@ searches:
     brands: ["Arc'teryx"]
     sizes: ["M"]
     must_include: ["cerium"]           # écarte les autres modèles (Atom, Beta, Thorium...)
-    conditions: [neuf_avec_etiquette]  # ajoute neuf_sans_etiquette, tres_bon_etat pour élargir
+    conditions: [neuf_avec_etiquette, neuf_sans_etiquette, tres_bon_etat]
     exclude: ["femme", "women", "enfant", "kids", "fake", "replica"]
-
-    # Pour ne garder que le noir : dans l'appli Vinted, fais la recherche avec le
-    # filtre couleur « Noir », appuie sur Partager et colle le lien ici :
-    # vinted_url: "https://www.vinted.fr/catalog?..."
+    api_params:
+      color_ids: 1                     # couleur Noir (filtre appliqué par Vinted)
