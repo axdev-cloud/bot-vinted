@@ -15,5 +15,6 @@ searches:
     must_include: ["cerium"]           # écarte les autres modèles (Atom, Beta, Thorium...)
     conditions: [neuf_avec_etiquette, neuf_sans_etiquette, tres_bon_etat]
     exclude: ["femme", "women", "enfant", "kids", "fake", "replica"]
-    api_params:
-      color_ids: 1                     # couleur Noir (filtre appliqué par Vinted)
+    # Toutes les couleurs. Pour ne garder que le noir, ajouter :
+    # api_params:
+    #   color_ids: 1
