@@ -279,3 +279,37 @@ def test_heartbeat_text(tmp_path):
                   CollectNotifier(), False, 96)
     txt = vb.heartbeat_text([s, search(name="autre")], {"autre": "HTTP 404"})
     assert "1 annonce(s)" in txt and "sur 2" in txt and "⚠️ autre" in txt
+
+
+def test_failure_counter_persists(tmp_path):
+    p = tmp_path / "seen.json"
+    st = vb.SeenStore(p)
+    st.add("t", [1]); st.failures = 2; st.save()
+    st2 = vb.SeenStore(p)
+    assert st2.failures == 2 and st2.seen("t", 1) and "_meta" not in st2.data
+
+
+def test_isolated_failure_does_not_alert(tmp_path, monkeypatch):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"seen_file: {tmp_path / 's.json'}\nsearches:\n  - name: t\n    search_text: x\n")
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    def boom(self, params):
+        raise RuntimeError("HTTP 503")
+    monkeypatch.setattr(vb.VintedClient, "search", boom)
+    vb.main(["-c", str(cfg), "--once"])           # 1er échec : pas d'alerte
+    vb.main(["-c", str(cfg), "--once"])           # 2e
+    try:
+        vb.main(["-c", str(cfg), "--once"])       # 3e : alerte
+    except SystemExit as e:
+        assert "3 fois" in str(e.code)
+    else:
+        raise AssertionError("pas d'alerte au 3e échec")
+
+
+def test_client_retries_server_errors(monkeypatch):
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    client = vb.VintedClient("www.vinted.fr")
+    client.token = "TOK"
+    answers = [FakeResp(502), FakeResp(json_data={"items": [NEW_API_ITEM]})]
+    monkeypatch.setattr(vb.requests, "get", lambda *a, **k: answers.pop(0))
+    assert client.search({"search_text": "x"}) == [NEW_API_ITEM]

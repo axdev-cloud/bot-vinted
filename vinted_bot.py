@@ -400,8 +400,20 @@ class VintedClient:
         params = dict(params)
         status = None
         for attempt in range(4):
-            r = requests.get(url, params=params, headers=self._api_headers(), timeout=self.timeout)
+            try:
+                r = requests.get(
+                    url, params=params, headers=self._api_headers(), timeout=self.timeout
+                )
+            except requests.RequestException as e:
+                status = type(e).__name__
+                log.warning("Vinted injoignable (%s), nouvel essai…", status)
+                time.sleep(5 * (attempt + 1))
+                continue
             status = r.status_code
+            if status >= 500:
+                log.warning("Vinted en difficulté (HTTP %s), nouvel essai…", status)
+                time.sleep(5 * (attempt + 1))
+                continue
             if status in (401, 403):
                 log.info("Session refusée (%s), renouvellement…", status)
                 time.sleep(2 + attempt * 3)
@@ -547,6 +559,8 @@ class SeenStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 log.warning("%s illisible, on repart de zéro.", path)
+        meta = data.pop("_meta", {}) if isinstance(data, dict) else {}
+        self.failures: int = int(meta.get("consecutive_failures", 0))
         self.data: dict[str, set[int]] = {k: set(v) for k, v in data.items()}
 
     def has_search(self, name: str) -> bool:
@@ -564,7 +578,8 @@ class SeenStore:
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        payload = {k: sorted(v) for k, v in self.data.items()}
+        payload: dict = {k: sorted(v) for k, v in self.data.items()}
+        payload["_meta"] = {"consecutive_failures": self.failures}
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.path)
 
@@ -620,6 +635,9 @@ def run_search(
 
 
 MAX_SEND_ALL = 50
+# Une alerte (exécution en échec + e-mail GitHub) seulement après plusieurs échecs
+# d'affilée, soit environ 15 minutes de panne : un raté isolé de Vinted est ignoré.
+FAILURES_BEFORE_ALERT = 3
 
 
 def _send_all(search: Search, items: list[Item], store: SeenStore, notifier: Notifier) -> int:
@@ -766,9 +784,21 @@ def main(argv: list[str] | None = None) -> None:
         store.save()
     if args.heartbeat:
         send_heartbeat(notifier, searches, errors)
-    if args.once and failures == len(searches):
-        # Code d'erreur : GitHub Actions marque l'exécution en échec et envoie un e-mail.
-        sys.exit("Toutes les recherches ont échoué.")
+    if args.once:
+        all_failed = failures == len(searches)
+        store.failures = store.failures + 1 if all_failed else 0
+        store.save()
+        if all_failed and store.failures >= FAILURES_BEFORE_ALERT:
+            # Code d'erreur : GitHub Actions marque l'exécution en échec et envoie un e-mail.
+            sys.exit(
+                f"Toutes les recherches ont échoué {store.failures} fois de suite."
+            )
+        if all_failed:
+            log.warning(
+                "Échec %d/%d : probablement passager, pas d'alerte pour l'instant.",
+                store.failures,
+                FAILURES_BEFORE_ALERT,
+            )
 
 
 if __name__ == "__main__":
