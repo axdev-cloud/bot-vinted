@@ -22,8 +22,15 @@ searches:
       - marine         # bleu marine (Black Sapphire)
       - bleu           # bleu foncé
       - vert_fonce     # vert foncé (Dark Jade)
+      - vert           # Dark Jade classée « vert »
+      - kaki           # Dark Jade classée « kaki »
       - bleu_clair     # bleu clair (Aquaculture)
+      - turquoise      # Aquaculture classée « turquoise »
       - jaune          # jaune (Larch)
+      - moutarde       # Larch classée « moutarde »
+      - orange         # Larch classée « orange »
+      - marron         # Mongoose (brun taupe)
+      - gris           # Mongoose classée « gris »
       - noir           # noir
     colorway_names:
       - "dark jade"
