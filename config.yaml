@@ -20,15 +20,18 @@ searches:
     # Black Sapphire. Une annonce passe si sa couleur Vinted est l'une de celles-ci
     # OU si son titre cite le nom du coloris.
     vinted_colors:
-      - vert_fonce     # Dark Jade
+      - vert_fonce     # Dark Jade (vert très foncé)
       - vert           # Dark Jade
-      - jaune          # Larch
+      - kaki           # Dark Jade
+      - jaune          # Larch (jaune orangé)
       - moutarde       # Larch
+      - orange         # Larch
+      - marron         # Mongoose (brun taupe)
       - gris           # Mongoose
-      - bleu_clair     # Aquaculture
+      - bleu           # Aquaculture (bleu vif), Black Sapphire
       - turquoise      # Aquaculture
-      - marine         # Black Sapphire
-      - bleu           # Black Sapphire, Aquaculture
+      - bleu_clair     # Aquaculture
+      - marine         # Black Sapphire (bleu marine foncé)
     colorway_names:
       - "dark jade"
       - "larch"
