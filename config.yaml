@@ -16,22 +16,15 @@ searches:
     conditions: [neuf_avec_etiquette, neuf_sans_etiquette, tres_bon_etat]
     exclude: ["femme", "women", "enfant", "kids", "fake", "replica"]
 
-    # Coloris Arc'teryx recherchés : Dark Jade, Larch, Mongoose, Aquaculture,
-    # Black Sapphire. Une annonce passe si sa couleur Vinted est l'une de celles-ci
-    # OU si son titre cite le nom du coloris.
+    # Coloris : une annonce passe si sa couleur Vinted est l'une de celles-ci
+    # OU si son titre cite le nom d'un coloris Arc'teryx (liste plus bas).
     vinted_colors:
-      - vert_fonce     # Dark Jade (vert très foncé)
-      - vert           # Dark Jade
-      - kaki           # Dark Jade
-      - jaune          # Larch (jaune orangé)
-      - moutarde       # Larch
-      - orange         # Larch
-      - marron         # Mongoose (brun taupe)
-      - gris           # Mongoose
-      - bleu           # Aquaculture (bleu vif), Black Sapphire
-      - turquoise      # Aquaculture
-      - bleu_clair     # Aquaculture
-      - marine         # Black Sapphire (bleu marine foncé)
+      - marine         # bleu marine (Black Sapphire)
+      - bleu           # bleu foncé
+      - vert_fonce     # vert foncé (Dark Jade)
+      - bleu_clair     # bleu clair (Aquaculture)
+      - jaune          # jaune (Larch)
+      - noir           # noir
     colorway_names:
       - "dark jade"
       - "larch"
