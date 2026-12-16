@@ -15,6 +15,26 @@ searches:
     must_include: ["cerium"]           # écarte les autres modèles (Atom, Beta, Thorium...)
     conditions: [neuf_avec_etiquette, neuf_sans_etiquette, tres_bon_etat]
     exclude: ["femme", "women", "enfant", "kids", "fake", "replica"]
-    # Toutes les couleurs. Pour ne garder que le noir, ajouter :
-    # api_params:
-    #   color_ids: 1
+
+    # Coloris Arc'teryx recherchés : Dark Jade, Larch, Mongoose, Aquaculture,
+    # Black Sapphire. Une annonce passe si sa couleur Vinted est l'une de celles-ci
+    # OU si son titre cite le nom du coloris.
+    vinted_colors:
+      - vert_fonce     # Dark Jade
+      - vert           # Dark Jade
+      - jaune          # Larch
+      - moutarde       # Larch
+      - gris           # Mongoose
+      - bleu_clair     # Aquaculture
+      - turquoise      # Aquaculture
+      - marine         # Black Sapphire
+      - bleu           # Black Sapphire, Aquaculture
+    colorway_names:
+      - "dark jade"
+      - "larch"
+      - "mongoose"
+      - "aquaculture"
+      - "black sapphire"
+      - "black saphir"
+      - "saphir"
+      - "sapphire"

@@ -313,3 +313,40 @@ def test_client_retries_server_errors(monkeypatch):
     answers = [FakeResp(502), FakeResp(json_data={"items": [NEW_API_ITEM]})]
     monkeypatch.setattr(vb.requests, "get", lambda *a, **k: answers.pop(0))
     assert client.search({"search_text": "x"}) == [NEW_API_ITEM]
+
+
+def test_colorways_union(tmp_path, monkeypatch):
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    s = vb.Search.from_dict(dict(
+        name="c", search_text="cerium", vinted_colors=["vert_fonce", "marine"],
+        colorway_names=["dark jade", "black sapphire"]))
+    assert s.color_params()["attribute_ids[colour]"] == "28,27"
+    calls = []
+
+    class C:
+        domain = "www.vinted.fr"
+        def search(self, params):
+            calls.append(params)
+            if "attribute_ids[colour]" in params:
+                return [raw(10, title="Cerium vert")]
+            return [raw(10, title="Cerium vert"), raw(11, title="Cerium Black Sapphire M"),
+                    raw(12, title="Cerium noire")]
+
+    items = vb.fetch_items(C(), s, 96)
+    assert [i.id for i in items] == [11, 10]
+    assert "attribute_ids[colour]" not in calls[1]
+
+
+def test_unknown_vinted_color_rejected():
+    try:
+        vb.Search.from_dict(dict(name="x", vinted_colors=["fuchsia"]))
+    except ValueError:
+        return
+    raise AssertionError("couleur inconnue acceptée")
+
+
+def test_real_config_loads():
+    import yaml
+    cfg = yaml.safe_load(open(Path(__file__).resolve().parent.parent / "config.yaml"))
+    s = vb.Search.from_dict(cfg["searches"][0])
+    assert s.uses_colorways and s.color_params()["attribute_ids[colour]"]

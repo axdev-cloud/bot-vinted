@@ -38,6 +38,16 @@ LOCALES = {
     "uk": "en-GB", "com": "en-US", "ie": "en-IE",
 }
 
+# Couleurs proposées par Vinted (filtre « Couleur »), par identifiant.
+VINTED_COLORS = {
+    "noir": 1, "marron": 2, "gris": 3, "beige": 4, "rose": 5, "violet": 6,
+    "rouge": 7, "jaune": 8, "bleu": 9, "vert": 10, "orange": 11, "blanc": 12,
+    "argente": 13, "dore": 14, "multicolore": 15, "kaki": 16, "turquoise": 17,
+    "creme": 20, "abricot": 21, "corail": 22, "bordeaux": 23, "rose_poudre": 24,
+    "lilas": 25, "bleu_clair": 26, "marine": 27, "vert_fonce": 28, "moutarde": 29,
+    "menthe": 30,
+}
+
 # Identifiants Vinted des états d'un article.
 CONDITIONS = {
     "neuf_avec_etiquette": 6,
@@ -99,6 +109,10 @@ class Search:
     brands: list[str] = field(default_factory=list)
     sizes: list[str] = field(default_factory=list)
     colors: list[str] = field(default_factory=list)
+    # Coloris : l'annonce passe si sa couleur Vinted est dans vinted_colors
+    # OU si son titre cite un des colorway_names.
+    vinted_colors: list[str] = field(default_factory=list)
+    colorway_names: list[str] = field(default_factory=list)
     conditions: list[str] = field(default_factory=list)
     must_include: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
@@ -113,14 +127,42 @@ class Search:
         if unknown:
             raise ValueError(f"Clés inconnues dans une recherche : {sorted(unknown)}")
         s = cls(**data)
-        for attr in ("brands", "sizes", "colors", "conditions", "must_include", "exclude"):
+        for attr in (
+            "brands", "sizes", "colors", "conditions", "must_include", "exclude",
+            "vinted_colors", "colorway_names",
+        ):
             setattr(s, attr, [str(v) for v in as_list(getattr(s, attr))])
         for c in s.conditions:
             if normalize(c).replace(" ", "_") not in CONDITIONS:
                 raise ValueError(
                     f"État inconnu « {c} » (valeurs possibles : {', '.join(CONDITIONS)})"
                 )
+        for c in s.vinted_colors:
+            if s._color_key(c) not in VINTED_COLORS:
+                raise ValueError(
+                    f"Couleur Vinted inconnue « {c} » "
+                    f"(valeurs possibles : {', '.join(VINTED_COLORS)})"
+                )
         return s
+
+    @staticmethod
+    def _color_key(name: str) -> str:
+        return normalize(name).replace(" ", "_").replace("-", "_")
+
+    @property
+    def uses_colorways(self) -> bool:
+        return bool(self.vinted_colors or self.colorway_names)
+
+    def color_params(self, per_page: int = 96) -> dict[str, str]:
+        """Paramètres de la recherche limitée aux couleurs Vinted choisies."""
+        params = self.build_params(per_page)
+        ids = [str(VINTED_COLORS[self._color_key(c)]) for c in self.vinted_colors]
+        params["attribute_ids[colour]"] = ",".join(ids)
+        return params
+
+    def title_has_colorway(self, item: "Item") -> bool:
+        blob = item.text_blob()
+        return any(normalize(n) in blob for n in self.colorway_names)
 
     def build_params(self, per_page: int = 96) -> dict[str, str]:
         """Construit les paramètres de requête pour l'API catalog/items."""
@@ -587,6 +629,35 @@ class SeenStore:
 # --------------------------------------------------------------------------
 # Boucle principale
 # --------------------------------------------------------------------------
+def _parse_items(raw_items: list[dict], domain: str) -> list[Item]:
+    items = []
+    for d in raw_items:
+        try:
+            items.append(Item.from_api(d, domain))
+        except (KeyError, TypeError, ValueError) as e:
+            log.debug("Annonce ignorée (format inattendu) : %s", e)
+    return items
+
+
+def fetch_items(client: VintedClient, search: Search, per_page: int) -> list[Item]:
+    """Récupère les annonces. Avec des coloris : réunion de (couleur Vinted choisie)
+    et de (toutes couleurs, mais titre qui cite le nom du coloris)."""
+    if not search.uses_colorways:
+        return _parse_items(client.search(search.build_params(per_page)), client.domain)
+
+    merged: dict[int, Item] = {}
+    if search.vinted_colors:
+        for it in _parse_items(client.search(search.color_params(per_page)), client.domain):
+            merged[it.id] = it
+    if search.colorway_names:
+        time.sleep(1)
+        for it in _parse_items(client.search(search.build_params(per_page)), client.domain):
+            if it.id not in merged and search.title_has_colorway(it):
+                merged[it.id] = it
+    # Plus récentes d'abord, comme Vinted.
+    return sorted(merged.values(), key=lambda i: i.id, reverse=True)
+
+
 def run_search(
     client: VintedClient,
     search: Search,
@@ -596,13 +667,7 @@ def run_search(
     per_page: int,
     send_all: bool = False,
 ) -> int:
-    raw_items = client.search(search.build_params(per_page))
-    items = []
-    for d in raw_items:
-        try:
-            items.append(Item.from_api(d, client.domain))
-        except (KeyError, TypeError, ValueError) as e:
-            log.debug("Annonce ignorée (format inattendu) : %s", e)
+    items = fetch_items(client, search, per_page)
 
     search.last_total = len(items)
     search.last_matching = sum(1 for i in items if matches(i, search)[0])
