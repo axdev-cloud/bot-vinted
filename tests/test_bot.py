@@ -350,3 +350,19 @@ def test_real_config_loads():
     cfg = yaml.safe_load(open(Path(__file__).resolve().parent.parent / "config.yaml"))
     s = vb.Search.from_dict(cfg["searches"][0])
     assert s.uses_colorways and s.color_params()["attribute_ids[colour]"]
+
+
+def test_resend_all_runs_once(tmp_path, monkeypatch):
+    cfg = tmp_path / "c.yaml"
+    seen = tmp_path / "s.json"
+    cfg.write_text(f'seen_file: {seen}\nresend_all: "r1"\nsearches:\n  - name: t\n    search_text: x\n')
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    monkeypatch.setattr(vb.VintedClient, "search", lambda self, p: [raw(1), raw(2)])
+    sent = []
+    monkeypatch.setattr(vb.Notifier, "send", lambda self, s, i: sent.append(i.id))
+    monkeypatch.setattr(vb.Notifier, "send_text", lambda self, t: None)
+    st = vb.SeenStore(seen); st.add("t", [1, 2]); st.save()   # déjà envoyées
+    vb.main(["-c", str(cfg), "--once"])
+    assert sorted(sent) == [1, 2]                              # renvoyées
+    vb.main(["-c", str(cfg), "--once"])
+    assert sorted(sent) == [1, 2]                              # une seule fois

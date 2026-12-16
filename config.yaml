@@ -4,6 +4,10 @@
 # Toutes les options sont expliquées dans config.example.yaml.
 
 domain: www.vinted.fr
+
+# Pour recevoir une fois de plus TOUTES les annonces en ligne (même déjà envoyées),
+# change cette valeur (par exemple la date du jour) : la prochaine recherche les renvoie.
+resend_all: "2026-12-16"
 notify_existing_on_start: false
 
 searches:

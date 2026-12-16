@@ -603,6 +603,7 @@ class SeenStore:
                 log.warning("%s illisible, on repart de zéro.", path)
         meta = data.pop("_meta", {}) if isinstance(data, dict) else {}
         self.failures: int = int(meta.get("consecutive_failures", 0))
+        self.resend_done: str = str(meta.get("resend_done", ""))
         self.data: dict[str, set[int]] = {k: set(v) for k, v in data.items()}
 
     def has_search(self, name: str) -> bool:
@@ -621,7 +622,10 @@ class SeenStore:
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         payload: dict = {k: sorted(v) for k, v in self.data.items()}
-        payload["_meta"] = {"consecutive_failures": self.failures}
+        payload["_meta"] = {
+            "consecutive_failures": self.failures,
+            "resend_done": self.resend_done,
+        }
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.path)
 
@@ -796,6 +800,10 @@ def main(argv: list[str] | None = None) -> None:
     per_page = int(cfg.get("per_page", 96))
     notify_existing = args.show_existing or bool(cfg.get("notify_existing_on_start", False))
 
+    # Renvoi unique de tout ce qui est en ligne : il suffit de changer la valeur
+    # « resend_all » dans config.yaml (par ex. la date du jour).
+    resend_token = str(cfg.get("resend_all") or "")
+
     client = VintedClient(domain_from_config(cfg))
     notifier = Notifier(cfg.get("notifications") or {})
     store = SeenStore(Path(cfg.get("seen_file", "seen_items.json")))
@@ -829,8 +837,10 @@ def main(argv: list[str] | None = None) -> None:
             errors.clear()
             for s in searches:
                 try:
+                    resend = bool(resend_token) and resend_token != store.resend_done
                     n = run_search(
-                        client, s, store, notifier, notify_existing, per_page, args.send_all
+                        client, s, store, notifier, notify_existing, per_page,
+                        args.send_all or resend,
                     )
                     log.info("[%s] %d nouvelle(s) annonce(s).", s.name, n)
                 except (requests.RequestException, RuntimeError, ValueError) as e:
@@ -849,6 +859,10 @@ def main(argv: list[str] | None = None) -> None:
         store.save()
     if args.heartbeat:
         send_heartbeat(notifier, searches, errors)
+    if resend_token and resend_token != store.resend_done and failures == 0:
+        store.resend_done = resend_token
+        store.save()
+        log.info("Renvoi complet « %s » effectué.", resend_token)
     if args.once:
         all_failed = failures == len(searches)
         store.failures = store.failures + 1 if all_failed else 0
