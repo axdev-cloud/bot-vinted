@@ -604,6 +604,7 @@ class SeenStore:
         meta = data.pop("_meta", {}) if isinstance(data, dict) else {}
         self.failures: int = int(meta.get("consecutive_failures", 0))
         self.resend_done: str = str(meta.get("resend_done", ""))
+        self.last_attempt: float = float(meta.get("last_attempt", 0))
         self.data: dict[str, set[int]] = {k: set(v) for k, v in data.items()}
 
     def has_search(self, name: str) -> bool:
@@ -625,6 +626,7 @@ class SeenStore:
         payload["_meta"] = {
             "consecutive_failures": self.failures,
             "resend_done": self.resend_done,
+            "last_attempt": self.last_attempt,
         }
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.replace(self.path)
@@ -707,6 +709,8 @@ MAX_SEND_ALL = 50
 # Une alerte (exécution en échec + e-mail GitHub) seulement après plusieurs échecs
 # d'affilée, soit environ 15 minutes de panne : un raté isolé de Vinted est ignoré.
 FAILURES_BEFORE_ALERT = 3
+# Pendant une panne prolongée : une tentative par heure, et une seule alerte.
+BLOCKED_RETRY_SECONDS = 3600
 
 
 def _send_all(search: Search, items: list[Item], store: SeenStore, notifier: Notifier) -> int:
@@ -823,6 +827,18 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(f"Envoi impossible : {e}")
         return
 
+    # Quand Vinted refuse l'accès plusieurs fois de suite, on ralentit : une seule
+    # tentative par heure au lieu de toutes les 5 minutes, sans alerte à chaque fois.
+    if args.once and not (args.send_all or args.test_notification) and store.failures >= FAILURES_BEFORE_ALERT:
+        wait = BLOCKED_RETRY_SECONDS - (time.time() - store.last_attempt)
+        if wait > 0:
+            log.info(
+                "Vinted refuse l'accès depuis %d recherches : pause, prochain essai dans %d min.",
+                store.failures,
+                int(wait // 60) + 1,
+            )
+            return
+
     log.info(
         "Surveillance de %d recherche(s) sur %s, toutes les %ss. Ctrl+C pour arrêter.",
         len(searches),
@@ -866,8 +882,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.once:
         all_failed = failures == len(searches)
         store.failures = store.failures + 1 if all_failed else 0
+        store.last_attempt = time.time()
         store.save()
-        if all_failed and store.failures >= FAILURES_BEFORE_ALERT:
+        if all_failed and store.failures == FAILURES_BEFORE_ALERT:
             # Code d'erreur : GitHub Actions marque l'exécution en échec et envoie un e-mail.
             sys.exit(
                 f"Toutes les recherches ont échoué {store.failures} fois de suite."

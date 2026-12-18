@@ -366,3 +366,26 @@ def test_resend_all_runs_once(tmp_path, monkeypatch):
     assert sorted(sent) == [1, 2]                              # renvoyées
     vb.main(["-c", str(cfg), "--once"])
     assert sorted(sent) == [1, 2]                              # une seule fois
+
+
+def test_backoff_after_repeated_failures(tmp_path, monkeypatch):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"seen_file: {tmp_path / 's.json'}\nsearches:\n  - name: t\n    search_text: x\n")
+    monkeypatch.setattr(vb.time, "sleep", lambda s: None)
+    calls = []
+    def boom(self, params):
+        calls.append(1)
+        raise RuntimeError("HTTP 403")
+    monkeypatch.setattr(vb.VintedClient, "search", boom)
+    vb.main(["-c", str(cfg), "--once"])
+    vb.main(["-c", str(cfg), "--once"])
+    try:
+        vb.main(["-c", str(cfg), "--once"])   # 3e échec : une alerte
+    except SystemExit:
+        pass
+    vb.main(["-c", str(cfg), "--once"])       # pause : Vinted n'est pas sollicité
+    assert len(calls) == 3
+    st = vb.SeenStore(tmp_path / "s.json")
+    st.last_attempt -= 3700; st.save()
+    vb.main(["-c", str(cfg), "--once"])       # 1 h plus tard : nouvel essai, sans alerte
+    assert len(calls) == 4
